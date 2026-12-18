@@ -119,7 +119,7 @@ def auth():
 def protect(r):
     r.headers["Cache-Control"] = "no-store"
     r.headers["X-Frame-Options"] = "DENY"
-    r.headers["Referrer-Policy"] = "no-referrer"
+    r.headers["Referrer-Policy"] = "same-origin"
     return r
 
 
