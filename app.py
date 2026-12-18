@@ -26,7 +26,9 @@ token = secrets.token_urlsafe(28)
 pin = f"{secrets.randbelow(100000000):08d}"
 attempts = []
 public_host = os.environ.get("VIZHU_PUBLIC_HOST", "")
-port = 8717 if public_host else 8716
+managed_tunnel = "--managed-tunnel" in sys.argv
+remote_mode = managed_tunnel or bool(public_host)
+port = 8717 if remote_mode else 8716
 lan = "--lan" in sys.argv
 local = f"127.0.0.1:{port}"
 host = local
@@ -38,17 +40,28 @@ if lan:
 
 def admin():
     return (
-        not public_host and request.remote_addr == "127.0.0.1" and request.host == local
+        not remote_mode and request.remote_addr == "127.0.0.1" and request.host == local
     )
 
 
 def public_session():
-    return bool(public_host and request.host == public_host)
+    if managed_tunnel:
+        try:
+            expected_host = (
+                (private / "tunnel-host.txt").read_text(encoding="ascii").strip()
+            )
+        except OSError:
+            return False
+    else:
+        expected_host = public_host
+    return bool(expected_host and request.host == expected_host)
 
 
 @app.before_request
 def auth():
-    if request.host not in ((public_host,) if public_host else (host, local)):
+    if remote_mode and not public_session():
+        abort(403)
+    if not remote_mode and request.host not in (host, local):
         abort(403)
     if request.path in (
         "/manifest.webmanifest",
@@ -98,7 +111,7 @@ def auth():
         and (
             admin()
             or (
-                not public_host
+                not remote_mode
                 and secrets.compare_digest(
                     request.args.get("key", "").encode(), token.encode()
                 )
@@ -391,7 +404,9 @@ def ocr():
 
 
 if __name__ == "__main__":
-    if public_host:
+    if managed_tunnel:
+        (private / "remote-code.txt").write_text(pin + "\n", encoding="ascii")
+    elif public_host:
         (private / "remote-session.txt").write_text(
             f"https://{public_host}\n{pin}\n", encoding="utf-8"
         )
