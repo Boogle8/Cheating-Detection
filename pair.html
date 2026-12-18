@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ru">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>Вижу класс</title
+  ><link rel="manifest" href="/manifest.webmanifest" /><link
+    rel="apple-touch-icon"
+    href="/180.png"
+  />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <style>
+    body {
+      font: 17px/1.5 system-ui;
+      margin: 10vh auto;
+      width: min(90%, 400px);
+      color: #193638;
+    }
+    input,
+    button {
+      font: inherit;
+      width: 100%;
+      box-sizing: border-box;
+      padding: 14px;
+      border: 1px solid #adc4c3;
+      border-radius: 14px;
+    }
+    button {
+      background: #087567;
+      color: white;
+      margin-top: 16px;
+    }
+    img {
+      border-radius: 16px;
+    }
+  </style>
+  <img src="/180.png" width="64" alt="" />
+  <h1>Вижу класс</h1>
+  <p>На компьютере откройте «Телефон» и введите код подключения.</p>
+  <form method="post" action="/pair">
+    <input
+      name="pin"
+      required
+      inputmode="numeric"
+      pattern="[0-9]{8}"
+      placeholder="8 цифр"
+      autocomplete="off"
+    /><button>Подключиться</button>
+  </form>
+  <script>
+    if (location.search.includes("retry"))
+      document.querySelector("p").textContent =
+        "Неверный код. Проверьте цифры в разделе «Телефон» на компьютере.";
+  </script>
+</html>

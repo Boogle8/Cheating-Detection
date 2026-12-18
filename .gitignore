@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+*.pt
+*.log
+.private/
+*.mp4
+*.avi
+*.webm
