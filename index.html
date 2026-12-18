@@ -625,7 +625,9 @@
             onclick="chooseBrowserCamera()"
             hidden
           >
-            Камера этого устройства
+            Камера этого устройства</button
+          ><button class="server-only" onclick="uploadVideo()" hidden>
+            Загрузить видео
           </button>
         </div>
       </div>
@@ -651,6 +653,22 @@
           <div id="video" hidden>
             <div id="sources" class="row sep"></div>
             <div id="details"></div>
+            <video
+              id="localCameraVideo"
+              muted
+              autoplay
+              playsinline
+              style="width: 100%; margin-top: 12px; border-radius: 12px"
+              hidden
+            ></video>
+            <video
+              id="uploadedVideo"
+              controls
+              playsinline
+              preload="metadata"
+              style="width: 100%; margin-top: 12px; border-radius: 12px"
+              hidden
+            ></video>
             <div class="frame">
               <img id="preview" alt="Кадр с камеры" hidden />
               <div id="pins"></div>
@@ -820,7 +838,7 @@
       $("toast").hidden = false;
       timer = setTimeout(() => ($("toast").hidden = true), 5000);
     }
-    async function api(url, body) {
+    async function api(url, body, options = {}) {
       let r = await fetch(
         url,
         body
@@ -832,9 +850,9 @@
                   ? {}
                   : { "Content-Type": "application/json" },
             }
-          : {},
+          : options,
       );
-      if (r.status === 403 && url === "/state") location.reload();
+      if (r.status === 401 && url === "/state") location.reload();
       if (!r.ok)
         throw Error(
           r.status === 413
@@ -874,6 +892,7 @@
       return api("/action", { op, ...data }).then(refresh);
     }
     function page(i) {
+      if (i !== 0) $("uploadedVideo").pause();
       if (i !== 2 && recorder?.state === "recording") recorder.stop();
       current = i;
       ["watch", "log", "papers"].forEach((id, j) => ($(id).hidden = i !== j));
@@ -884,6 +903,7 @@
       render();
     }
     function view(i) {
+      if (!i) $("uploadedVideo").pause();
       mode = i;
       $("map").hidden = !!i;
       $("video").hidden = !i;
@@ -1091,6 +1111,34 @@
       for (const f of modal.querySelectorAll("form")) f.onsubmit = start;
       scan();
     }
+    const localVideos = new Map();
+    function uploadVideo() {
+      dialog(
+        "Загрузить видео",
+        `<form class="stack"><label>Выберите видео<input type="file" name="video" accept="video/*,.mkv,.avi" required></label>
+      <video id="uploadPreview" controls playsinline preload="metadata" style="width:100%" hidden></video>
+      <button class="primary" type="submit">Открыть видео</button><p id="deviceError" role="status"></p></form>`,
+      );
+      $("modal").querySelector("form").onsubmit = start;
+      const input = $("modal").querySelector('input[type="file"]');
+      const preview = $("uploadPreview");
+      let url;
+      input.onchange = () => {
+        if (url) URL.revokeObjectURL(url);
+        const file = input.files[0];
+        preview.hidden = !file;
+        if (file) preview.src = url = URL.createObjectURL(file);
+        else preview.removeAttribute("src");
+      };
+      $("modal").addEventListener(
+        "close",
+        () => {
+          preview.pause();
+          if (url) URL.revokeObjectURL(url);
+        },
+        { once: true },
+      );
+    }
     async function start(e) {
       e.preventDefault();
       const form = e.target,
@@ -1098,10 +1146,14 @@
         label = button.textContent;
       const error = $("deviceError");
       error.textContent = "";
+      const data = new FormData(form);
+      const file = data.get("video");
       button.disabled = true;
-      button.textContent = "Подождите…";
+      button.textContent = file?.size ? "Загружаем видео…" : "Подождите…";
       try {
-        const result = await api("/camera", new FormData(form));
+        const result = await api("/camera", data);
+        if (activeRefresh) await activeRefresh;
+        if (file?.size) localVideos.set(result.id, URL.createObjectURL(file));
         selected = result.id;
         editing = false;
         if (form.isConnected) $("modal").close();
@@ -1428,44 +1480,49 @@
             name: track.label || "Камера браузера",
           })
         ).id;
+        if (activeRefresh) await activeRefresh;
         browserStreams.set(key, stream);
         selected = key;
         await refresh();
         view(1);
         const scale = Math.min(
           1,
-          (state.remote ? 960 : 1280) / video.videoWidth,
+          (state.remote ? 640 : 1280) / video.videoWidth,
         );
         canvas.width = Math.round(video.videoWidth * scale);
         canvas.height = Math.round(video.videoHeight * scale);
         const ctx = canvas.getContext("2d");
         let count = 0,
           last = -500,
-          pending = 0;
+          pending = 0,
+          retryAfter = 0;
         async function send(t) {
           if (!browserStreams.has(key)) return;
           video.requestVideoFrameCallback(send);
           const n = ++count;
           if (n % 30 !== 0 && (state.remote || t - last < 190 || pending))
             return;
-          if (pending >= 3) return;
+          if (pending >= (state.remote ? 1 : 3) || t < retryAfter) return;
           last = t;
           pending++;
           try {
             ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
             const blob = await new Promise((r) =>
-              canvas.toBlob(r, "image/jpeg", state.remote ? 0.72 : 0.84),
+              canvas.toBlob(r, "image/jpeg", state.remote ? 0.62 : 0.84),
             );
             const res = await fetch("/browser-frame/" + key + "/" + n, {
               method: "POST",
               body: blob,
+              signal: AbortSignal.timeout(10000),
             });
+            if (res.status === 403 || res.status === 404) {
+              closeStream(key);
+              toast("Сеанс камеры закончился. Подключите её снова.");
+              return;
+            }
             if (!res.ok) throw Error();
           } catch {
-            if (browserStreams.has(key)) {
-              closeStream(key);
-              toast("Потеряна связь с камерой браузера");
-            }
+            retryAfter = performance.now() + 2000;
           } finally {
             pending--;
           }
@@ -1505,6 +1562,19 @@
         )
         .join("");
       let img = $("preview");
+      const player = $("uploadedVideo");
+      const cameraPlayer = $("localCameraVideo");
+      const localStream = !editing && browserStreams.get(c?.id);
+      cameraPlayer.hidden = !localStream;
+      if (cameraPlayer.srcObject !== (localStream || null))
+        cameraPlayer.srcObject = localStream || null;
+      const videoUrl = !editing && localVideos.get(c?.id);
+      player.hidden = !videoUrl;
+      if (videoUrl && player.getAttribute("src") !== videoUrl) {
+        player.src = videoUrl;
+      } else if (!videoUrl) {
+        player.pause();
+      }
       if (!c) {
         delete $("tools").dataset.failed;
         $("details").innerHTML =
@@ -1537,7 +1607,9 @@
         return;
       }
       delete $("tools").dataset.failed;
-      if (
+      if (videoUrl || localStream) {
+        img.hidden = true;
+      } else if (
         (c.ready || c.count) &&
         (img.hidden || img.dataset.key !== c.id + c.count)
       ) {
@@ -1547,7 +1619,7 @@
       }
       if (!editing) {
         $("tools").innerHTML =
-          state.admin || (state.remote && c.browser)
+          state.admin || (state.remote && (c.browser || c.recording))
             ? `<div class="row"><button onclick="editZones()">Разметить места</button><button class="danger" onclick="act('stop',{id:selected})">Отключить</button><small>Отмечено мест: ${Object.keys(c.zones).length}</small></div>`
             : "";
         drawPins(c.zones);
@@ -1563,6 +1635,10 @@
     }
     function editZones() {
       editing = true;
+      $("uploadedVideo").pause();
+      $("uploadedVideo").hidden = true;
+      $("localCameraVideo").hidden = true;
+      render();
       zones = { ...state.cameras.find((c) => c.id === selected).zones };
       $("tools").innerHTML =
         `<p>Выберите место и нажмите на центр парты в кадре.</p><div class="row"><select id="seat">${seats.map((s) => "<option>" + s + "</option>").join("")}</select><button onclick="delete zones[$('seat').value];drawPins(zones)">Снять</button><button class="primary" onclick="saveZones()">Сохранить</button><button onclick="editing=false;render()">Отмена</button></div>`;
@@ -1582,9 +1658,21 @@
         $("seat").selectedIndex = ($("seat").selectedIndex + 1) % 24;
       }
     };
-    async function refresh() {
+    let activeRefresh,
+      refreshErrors = 0;
+    function refresh() {
+      if (!activeRefresh)
+        activeRefresh = readState().finally(() => {
+          activeRefresh = null;
+        });
+      return activeRefresh;
+    }
+    async function readState() {
       try {
-        let s = await api("/state");
+        let s = await api("/state", null, {
+          signal: AbortSignal.timeout(8000),
+        });
+        refreshErrors = 0;
         if (seen)
           for (let e of s.events)
             if (!seen.has(e.id)) {
@@ -1594,10 +1682,18 @@
         seen = new Set(s.events.map((e) => e.id));
         for (const key of browserStreams.keys())
           if (!s.cameras.some((c) => c.id === key)) closeStream(key);
+        for (const [key, url] of localVideos) {
+          if (!s.cameras.some((camera) => camera.id === key)) {
+            URL.revokeObjectURL(url);
+            localVideos.delete(key);
+          }
+        }
         state = s;
         render();
       } catch (err) {
-        $("status").textContent = "Нет связи с сервером";
+        refreshErrors++;
+        $("status").textContent =
+          "Связь с компьютером нестабильна. Повторяем подключение…";
         $("model").textContent = "Данные устарели";
         $("details").textContent = "Нет связи";
         console.error(err);
@@ -1605,7 +1701,11 @@
     }
     async function poll() {
       await refresh();
-      setTimeout(poll, state.remote ? 1000 : 450);
+      const interval = state.remote ? (current === 2 ? 6000 : 2200) : 450;
+      setTimeout(
+        poll,
+        Math.max(interval, Math.min(12000, refreshErrors * 2500)),
+      );
     }
     if (!publicDemo) poll();
     let serial = 0,

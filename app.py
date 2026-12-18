@@ -125,6 +125,8 @@ def auth():
     if request.cookies.get("session") != token:
         if request.path == "/" and (lan or public_session()):
             return send_file("pair.html")
+        if request.path == "/state":
+            abort(401)
         abort(403)
 
 
@@ -197,9 +199,11 @@ def list_devices():
 
 @app.post("/camera")
 def camera():
-    if not admin():
+    if not (admin() or public_session()):
         abort(403)
     f = request.files.get("video")
+    if not f and not admin():
+        abort(403)
     upload = None
     device = None
     if f:
@@ -237,6 +241,8 @@ def camera():
                     v.cameras.pop(existing.key)
         key = secrets.token_hex(4)
         c = v.Camera(key, src, upload)
+        if upload:
+            c.stats.update(name=Path(f.filename).name[:100], recording=True)
         if device:
             c.device_id = device["id"]
             c.path = device["path"]
