@@ -37,7 +37,7 @@
   </style>
   <img src="/180.png" width="64" alt="" />
   <h1>Вижу класс</h1>
-  <p>На компьютере откройте «Телефон» и введите код подключения.</p>
+  <p>Введите восьмизначный код подключения с компьютера учителя.</p>
   <form method="post" action="/pair">
     <input
       name="pin"
@@ -51,6 +51,6 @@
   <script>
     if (location.search.includes("retry"))
       document.querySelector("p").textContent =
-        "Неверный код. Проверьте цифры в разделе «Телефон» на компьютере.";
+        "Неверный код. Проверьте цифры на компьютере учителя.";
   </script>
 </html>

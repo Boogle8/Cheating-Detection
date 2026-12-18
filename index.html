@@ -613,10 +613,16 @@
           <h1>Наблюдение</h1>
           <p class="sub" id="status">Подключение к серверу…</p>
         </div>
-        <div class="row admin">
+        <div class="row">
           <button onclick="demo()">▷ Демо</button
-          ><button class="primary" onclick="connect()">
-            ＋ Подключить камеру
+          ><button class="primary admin" onclick="connect()">
+            ＋ Подключить камеру</button
+          ><button
+            class="primary remote"
+            onclick="chooseBrowserCamera()"
+            hidden
+          >
+            Камера этого устройства
           </button>
         </div>
       </div>
@@ -755,7 +761,7 @@
           </label>
           <div class="row">
             <button onclick="addPaper()" id="newWork">＋ Ввести решение</button
-            ><button class="admin" onclick="$('files').click()">
+            ><button class="server-only" onclick="$('files').click()">
               Загрузить фото или TXT</button
             ><input
               id="files"
@@ -835,7 +841,33 @@
       return r.json();
     }
     window.onunhandledrejection = (e) => toast(e.reason.message);
+    const publicDemo =
+      document.querySelector('meta[name="public-demo"]') !== null;
     function act(op, data = {}) {
+      if (publicDemo) {
+        if (op === "demo") {
+          const time = Date.now() / 1000;
+          state.events.unshift({
+            id: crypto.randomUUID(),
+            seat: "В2",
+            kind: "Телефон в кадре",
+            score: 92,
+            time,
+            demo: true,
+            review: "",
+            sources: [],
+            length: 0,
+          });
+          beep();
+          toast("Демо · В2 · Телефон в кадре");
+        }
+        if (op === "review") {
+          const event = state.events.find((item) => item.id === data.id);
+          if (event) event.review = data.value;
+        }
+        render();
+        return Promise.resolve();
+      }
       return api("/action", { op, ...data }).then(refresh);
     }
     function page(i) {
@@ -1150,6 +1182,12 @@
       document
         .querySelectorAll(".admin")
         .forEach((el) => (el.hidden = !state.admin));
+      document
+        .querySelectorAll(".remote")
+        .forEach((el) => (el.hidden = !state.remote));
+      document
+        .querySelectorAll(".server-only")
+        .forEach((el) => (el.hidden = publicDemo));
       $("status").textContent = cams.length
         ? "В эфире " +
           live +
@@ -1157,10 +1195,14 @@
           cams.length +
           " · " +
           new Date().toLocaleTimeString("ru-RU")
-        : "Камеры не подключены";
+        : publicDemo
+          ? "Демонстрация. Нажмите «Демо», чтобы увидеть уведомление."
+          : "Камеры не подключены";
       $("model").textContent = state.model
         ? "YOLO11n-seg · CPU"
-        : "Загрузка YOLO…";
+        : publicDemo
+          ? "Камеры и ИИ доступны в локальной версии"
+          : "Загрузка YOLO…";
       let pending = es.filter((e) => !e.review);
       $("total").textContent = pending.length;
       let key = JSON.stringify(es.map((e) => [e.id, e.review, e.score]));
@@ -1208,11 +1250,61 @@
       if (stream) stream.getTracks().forEach((t) => t.stop());
       browserStreams.delete(key);
     }
-    async function browserVideo() {
+    async function chooseBrowserCamera() {
+      dialog(
+        "Камера этого устройства",
+        `<p>Разрешите доступ к камере. Затем выберите её из списка.</p><label>Камера<select id="browserDevice"><option value="">По умолчанию</option></select></label><button id="startBrowserCamera" class="primary">Включить</button><p id="browserCamStatus" role="status"></p>`,
+      );
+      const button = $("startBrowserCamera"),
+        select = $("browserDevice"),
+        status = $("browserCamStatus");
+      let granted = false;
+      button.onclick = async () => {
+        button.disabled = true;
+        if (granted) {
+          const device = select.value;
+          $("modal").close();
+          browserVideo(device);
+          return;
+        }
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+          try {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            for (const camera of devices.filter(
+              (d) => d.kind === "videoinput",
+            )) {
+              select.add(
+                new Option(
+                  camera.label || "Камера " + select.options.length,
+                  camera.deviceId,
+                ),
+              );
+            }
+          } finally {
+            stream.getTracks().forEach((t) => t.stop());
+          }
+          granted = true;
+          button.textContent = "Начать трансляцию";
+          status.textContent = "Выберите камеру.";
+        } catch {
+          status.textContent =
+            "Проверьте разрешение на камеру и закройте другие приложения с видео.";
+        } finally {
+          button.disabled = false;
+        }
+      };
+    }
+    async function browserVideo(deviceId = "") {
       let stream, key;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 } },
+          video: deviceId
+            ? { width: { ideal: 1280 }, deviceId: { exact: deviceId } }
+            : { width: { ideal: 1280 } },
           audio: false,
         });
         const video = document.createElement("video"),
@@ -1231,7 +1323,7 @@
         selected = key;
         await refresh();
         view(1);
-        const scale = Math.min(1, 1280 / video.videoWidth);
+        const scale = Math.min(1, (state.remote ? 960 : 1280) / video.videoWidth);
         canvas.width = Math.round(video.videoWidth * scale);
         canvas.height = Math.round(video.videoHeight * scale);
         const ctx = canvas.getContext("2d");
@@ -1242,14 +1334,14 @@
           if (!browserStreams.has(key)) return;
           video.requestVideoFrameCallback(send);
           const n = ++count;
-          if (n % 30 !== 0 && (t - last < 190 || pending)) return;
+          if (n % 30 !== 0 && (state.remote || t - last < 190 || pending)) return;
           if (pending >= 3) return;
           last = t;
           pending++;
           try {
             ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
             const blob = await new Promise((r) =>
-              canvas.toBlob(r, "image/jpeg", 0.84),
+              canvas.toBlob(r, "image/jpeg", state.remote ? 0.72 : 0.84),
             );
             const res = await fetch("/browser-frame/" + key + "/" + n, {
               method: "POST",
@@ -1344,9 +1436,10 @@
         img.hidden = false;
       }
       if (!editing) {
-        $("tools").innerHTML = state.admin
-          ? `<div class="row"><button onclick="editZones()">Разметить места</button><button class="danger" onclick="act('stop',{id:selected})">Отключить</button><small>Отмечено мест: ${Object.keys(c.zones).length}</small></div>`
-          : "";
+        $("tools").innerHTML =
+          state.admin || (state.remote && c.browser)
+            ? `<div class="row"><button onclick="editZones()">Разметить места</button><button class="danger" onclick="act('stop',{id:selected})">Отключить</button><small>Отмечено мест: ${Object.keys(c.zones).length}</small></div>`
+            : "";
         drawPins(c.zones);
       }
     }
@@ -1402,9 +1495,9 @@
     }
     async function poll() {
       await refresh();
-      setTimeout(poll, 450);
+      setTimeout(poll, state.remote ? 1000 : 450);
     }
-    poll();
+    if (!publicDemo) poll();
     let serial = 0,
       detailed = true,
       version = 0;
@@ -1569,7 +1662,7 @@
     }
     async function dictate() {
       if (recorder?.state === "recording") {
-        $("voiceBtn").disabled=true;
+        $("voiceBtn").disabled = true;
         recorder.stop();
         return;
       }
@@ -1691,6 +1784,12 @@
       if (!found) report.push("Нет совпадений");
       $("report").hidden = false;
       $("report").innerHTML = "<pre>" + esc(report.join("\n")) + "</pre>";
+    }
+    if (publicDemo) {
+      document.querySelector('[onclick="connect()"]').hidden = true;
+      document.querySelector('[onclick="view(1)"]').hidden = true;
+      $("longTab").hidden = true;
+      workMode(false);
     }
   </script>
 </html>

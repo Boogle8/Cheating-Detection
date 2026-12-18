@@ -25,7 +25,8 @@ private.mkdir(exist_ok=True)
 token = secrets.token_urlsafe(28)
 pin = f"{secrets.randbelow(100000000):08d}"
 attempts = []
-port = 8716
+public_host = os.environ.get("VIZHU_PUBLIC_HOST", "")
+port = 8717 if public_host else 8716
 lan = "--lan" in sys.argv
 local = f"127.0.0.1:{port}"
 host = local
@@ -36,12 +37,18 @@ if lan:
 
 
 def admin():
-    return request.remote_addr == "127.0.0.1" and request.host == local
+    return (
+        not public_host and request.remote_addr == "127.0.0.1" and request.host == local
+    )
+
+
+def public_session():
+    return bool(public_host and request.host == public_host)
 
 
 @app.before_request
 def auth():
-    if request.host not in (host, local):
+    if request.host not in ((public_host,) if public_host else (host, local)):
         abort(403)
     if request.path in (
         "/manifest.webmanifest",
@@ -56,12 +63,17 @@ def auth():
             if request.path.endswith("manifest")
             else None,
         )
+    scheme = "https" if public_session() else "http"
     if (
         request.method == "POST"
-        and request.headers.get("Origin") != f"http://{request.host}"
+        and request.headers.get("Origin") != f"{scheme}://{request.host}"
     ):
         abort(403)
-    if request.path == "/pair" and request.method == "POST" and lan:
+    if (
+        request.path == "/pair"
+        and request.method == "POST"
+        and (lan or public_session())
+    ):
         with v.lock:
             attempts[:] = [t for t in attempts if time.monotonic() - t < 60]
             if len(attempts) >= 10:
@@ -72,14 +84,24 @@ def auth():
             ):
                 return redirect("/?retry=1")
         r = redirect("/")
-        r.set_cookie("session", token, httponly=True, samesite="Lax", max_age=86400)
+        r.set_cookie(
+            "session",
+            token,
+            httponly=True,
+            secure=public_session(),
+            samesite="Lax",
+            max_age=86400,
+        )
         return r
     if (
         request.path == "/"
         and (
             admin()
-            or secrets.compare_digest(
-                request.args.get("key", "").encode(), token.encode()
+            or (
+                not public_host
+                and secrets.compare_digest(
+                    request.args.get("key", "").encode(), token.encode()
+                )
             )
         )
         and (request.args or request.cookies.get("session") != token)
@@ -88,7 +110,7 @@ def auth():
         r.set_cookie("session", token, httponly=True, samesite="Lax", max_age=86400)
         return r
     if request.cookies.get("session") != token:
-        if request.path == "/" and lan:
+        if request.path == "/" and (lan or public_session()):
             return send_file("pair.html")
         abort(403)
 
@@ -120,6 +142,7 @@ def state():
     with v.lock:
         return dict(
             admin=admin(),
+            remote=public_session(),
             pin=pin if admin() and lan else None,
             lan=lan,
             model=v.model is not None,
@@ -213,7 +236,7 @@ def camera():
 
 @app.post("/browser-camera")
 def browser_camera():
-    if not admin():
+    if not (admin() or public_session()):
         abort(403)
     with v.lock:
         key = secrets.token_hex(4)
@@ -227,7 +250,11 @@ def browser_camera():
 
 @app.post("/browser-frame/<key>/<int:n>")
 def browser_frame(key, n):
-    if not admin() or not request.content_length or request.content_length > 3000000:
+    if (
+        not (admin() or public_session())
+        or not request.content_length
+        or request.content_length > 3000000
+    ):
         abort(403)
     c = v.cameras.get(key)
     if not c or not c.stats.get("browser"):
@@ -273,7 +300,9 @@ def action():
                 if e["id"] == d["id"] and d["value"] in ["Проверено", "Ложное", ""]:
                     e["review"] = d["value"]
             return {}
-        if not admin():
+        if not admin() and not (
+            public_session() and op in ("demo", "clear", "stop", "zones")
+        ):
             abort(403)
         if op == "demo":
             v.signal("demo", "В2", "Телефон в кадре", 92, time.time(), True)
@@ -362,7 +391,12 @@ def ocr():
 
 
 if __name__ == "__main__":
-    (private / "server.pid").write_text(str(os.getpid()))
+    if public_host:
+        (private / "remote-session.txt").write_text(
+            f"https://{public_host}\n{pin}\n", encoding="utf-8"
+        )
+    else:
+        (private / "server.pid").write_text(str(os.getpid()))
     threading.Thread(target=v.load, daemon=True).start()
     if "--open" in sys.argv:
         threading.Timer(1, lambda: webbrowser.open("http://" + local)).start()
