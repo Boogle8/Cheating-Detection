@@ -574,6 +574,9 @@
         width: 100%;
       }
     }
+    body.camera-setup > :is(header, main) {
+      visibility: hidden;
+    }
   </style>
   <header>
     <div class="brand row">
@@ -1250,55 +1253,161 @@
       if (stream) stream.getTracks().forEach((t) => t.stop());
       browserStreams.delete(key);
     }
-    async function chooseBrowserCamera() {
-      dialog(
-        "Камера этого устройства",
-        `<p>Разрешите доступ к камере. Затем выберите её из списка.</p><label>Камера<select id="browserDevice"><option value="">По умолчанию</option></select></label><button id="startBrowserCamera" class="primary">Включить</button><p id="browserCamStatus" role="status"></p>`,
-      );
-      const button = $("startBrowserCamera"),
-        select = $("browserDevice"),
-        status = $("browserCamStatus");
-      let granted = false;
-      button.onclick = async () => {
-        button.disabled = true;
-        if (granted) {
-          const device = select.value;
-          $("modal").close();
-          browserVideo(device);
-          return;
-        }
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({
-            video: true,
-            audio: false,
-          });
-          try {
-            const devices = await navigator.mediaDevices.enumerateDevices();
-            for (const camera of devices.filter(
-              (d) => d.kind === "videoinput",
-            )) {
-              select.add(
-                new Option(
-                  camera.label || "Камера " + select.options.length,
-                  camera.deviceId,
-                ),
-              );
-            }
-          } finally {
-            stream.getTracks().forEach((t) => t.stop());
-          }
-          granted = true;
-          button.textContent = "Начать трансляцию";
-          status.textContent = "Выберите камеру.";
-        } catch {
-          status.textContent =
-            "Проверьте разрешение на камеру и закройте другие приложения с видео.";
-        } finally {
-          button.disabled = false;
-        }
-      };
+    function cameraError(error) {
+      switch (error.name) {
+        case "NotAllowedError":
+        case "SecurityError":
+          return "Доступ к камере запрещён. Разрешите его в настройках сайта рядом с адресной строкой и повторите.";
+        case "NotFoundError":
+          return "Браузер не видит камеры. Подключите устройство и обновите список.";
+        case "OverconstrainedError":
+          return "Выбранная камера недоступна. Обновите список или выберите другую.";
+        case "NotReadableError":
+        case "AbortError":
+          return "Не удалось открыть выбранную камеру. Если она занята, закройте приложение с видео или выберите другую камеру.";
+        default:
+          return "Не удалось подключить камеру. Проверьте связь с компьютером учителя и повторите.";
+      }
     }
-    async function browserVideo(deviceId = "") {
+    function chooseBrowserCamera(beforeSite = false) {
+      const media = navigator.mediaDevices;
+      const modal = $("modal");
+      if (beforeSite) document.body.classList.add("camera-setup");
+      dialog(
+        beforeSite ? "Выберите камеру перед входом" : "Камера этого устройства",
+        `<label class="stack">Камера<select id="browserDevice"><option value="">По умолчанию</option></select></label>
+        <p id="browserCamStatus" role="status">Ищем камеры…</p>
+        <div class="row"><button id="refreshBrowserCamera">Обновить список</button>
+        <button id="allowBrowserCamera">Разрешить доступ</button></div>
+        <button id="startBrowserCamera" class="primary">Подключить камеру</button>
+        ${beforeSite ? '<button id="skipBrowserCamera">Войти без камеры</button>' : ""}`,
+      );
+      const start = $("startBrowserCamera");
+      const allow = $("allowBrowserCamera");
+      const reload = $("refreshBrowserCamera");
+      const select = $("browserDevice");
+      const status = $("browserCamStatus");
+      const skip = $("skipBrowserCamera");
+      const close = modal.querySelector('[aria-label="Закрыть"]');
+      const controls = [start, allow, reload, select, skip, close].filter(
+        Boolean,
+      );
+      let busy = false;
+
+      const scope = new AbortController();
+      modal.addEventListener(
+        "close",
+        () => {
+          scope.abort();
+          if (!beforeSite) return;
+          const url = new URL(location.href);
+          url.searchParams.delete("camera");
+          history.replaceState(null, "", url);
+          document.body.classList.remove("camera-setup");
+        },
+        { once: true },
+      );
+      modal.addEventListener(
+        "cancel",
+        (event) => {
+          if (busy) event.preventDefault();
+        },
+        { signal: scope.signal },
+      );
+
+      async function scan() {
+        const chosen = select.value;
+        const devices = (await media.enumerateDevices()).filter(
+          (device) => device.kind === "videoinput",
+        );
+        const choices = devices.filter(
+          (device) => device.deviceId && device.deviceId !== "default",
+        );
+        const defaultName = devices.find(
+          (device) => device.deviceId === "default",
+        )?.label;
+        select.replaceChildren(
+          new Option(
+            defaultName ? "По умолчанию · " + defaultName : "По умолчанию",
+            "",
+          ),
+        );
+        choices.forEach((device, index) => {
+          select.add(
+            new Option(
+              device.label || "Камера " + (index + 1),
+              device.deviceId,
+            ),
+          );
+        });
+        if (choices.some((device) => device.deviceId === chosen))
+          select.value = chosen;
+        allow.hidden = choices.some((device) => device.label);
+        return choices.length > 0;
+      }
+
+      async function run(task) {
+        if (busy) return;
+        busy = true;
+        controls.forEach((control) => (control.disabled = true));
+        try {
+          await task();
+        } catch (error) {
+          status.textContent = cameraError(error);
+        } finally {
+          busy = false;
+          controls.forEach((control) => (control.disabled = false));
+        }
+      }
+
+      if (skip) skip.onclick = () => modal.close();
+      if (!media?.getUserMedia || !media.enumerateDevices) {
+        status.textContent =
+          "Откройте ссылку в обычной вкладке браузера по HTTPS, чтобы выбрать камеру.";
+        for (const control of [start, allow, reload, select])
+          control.disabled = true;
+        return;
+      }
+
+      reload.onclick = () =>
+        run(async () => {
+          status.textContent = (await scan())
+            ? "Выберите камеру из списка."
+            : "Разрешите доступ, чтобы браузер показал названия камер.";
+        });
+      allow.onclick = () =>
+        run(async () => {
+          status.textContent = "Подтвердите доступ в окне браузера.";
+          try {
+            const stream = await media.getUserMedia({
+              video: true,
+              audio: false,
+            });
+            try {
+              await scan();
+            } finally {
+              stream.getTracks().forEach((track) => track.stop());
+            }
+          } catch (error) {
+            await scan().catch(() => {});
+            throw error;
+          }
+          status.textContent = "Выберите камеру и нажмите «Подключить камеру».";
+        });
+      start.onclick = () =>
+        run(async () => {
+          status.textContent = "Подключаем камеру…";
+          try {
+            await browserVideo(select.value, true);
+            modal.close();
+          } catch (error) {
+            await scan().catch(() => {});
+            throw error;
+          }
+        });
+      reload.click();
+    }
+    async function browserVideo(deviceId = "", reportError = false) {
       let stream, key;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
@@ -1323,7 +1432,10 @@
         selected = key;
         await refresh();
         view(1);
-        const scale = Math.min(1, (state.remote ? 960 : 1280) / video.videoWidth);
+        const scale = Math.min(
+          1,
+          (state.remote ? 960 : 1280) / video.videoWidth,
+        );
         canvas.width = Math.round(video.videoWidth * scale);
         canvas.height = Math.round(video.videoHeight * scale);
         const ctx = canvas.getContext("2d");
@@ -1334,7 +1446,8 @@
           if (!browserStreams.has(key)) return;
           video.requestVideoFrameCallback(send);
           const n = ++count;
-          if (n % 30 !== 0 && (state.remote || t - last < 190 || pending)) return;
+          if (n % 30 !== 0 && (state.remote || t - last < 190 || pending))
+            return;
           if (pending >= 3) return;
           last = t;
           pending++;
@@ -1368,11 +1481,8 @@
           closeStream(key);
           act("stop", { id: key });
         }
-        toast(
-          err.name === "NotAllowedError"
-            ? "Разрешите сайту доступ к камере."
-            : "Закройте другие программы с видео и повторите подключение.",
-        );
+        if (reportError) throw err;
+        toast(cameraError(err));
       }
     }
     window.addEventListener("pagehide", () => {
@@ -1784,6 +1894,12 @@
       if (!found) report.push("Нет совпадений");
       $("report").hidden = false;
       $("report").innerHTML = "<pre>" + esc(report.join("\n")) + "</pre>";
+    }
+    if (
+      !publicDemo &&
+      new URLSearchParams(location.search).get("camera") === "1"
+    ) {
+      chooseBrowserCamera(true);
     }
     if (publicDemo) {
       document.querySelector('[onclick="connect()"]').hidden = true;

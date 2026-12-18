@@ -83,7 +83,7 @@ def auth():
                 request.form.get("pin", "").encode(), pin.encode()
             ):
                 return redirect("/?retry=1")
-        r = redirect("/")
+        r = redirect("/?camera=1" if public_session() else "/", code=303)
         r.set_cookie(
             "session",
             token,
