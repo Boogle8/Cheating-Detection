@@ -717,6 +717,19 @@
       <article>
         <div class="stack">
           <div class="stack" id="longInfo">
+            <div id="modelSpace" hidden>
+              <div class="spread">
+                <strong>Место хранения Qwen</strong>
+                <button id="pickModel" onclick="modelFolder(true)">
+                  Выбрать папку
+                </button>
+              </div>
+              <small
+                id="modelPath"
+                style="overflow-wrap: anywhere; display: block"
+              ></small>
+              <div id="modelBytes" role="status" class="sub"></div>
+            </div>
             <div class="spread">
               <h3>Условие контрольной</h3>
               <button id="pickProblem" onclick="$('problemFiles').click()">
@@ -1681,6 +1694,10 @@
           }
         }
         state = s;
+        if (s.desktop && $("modelSpace").hidden) {
+          $("modelSpace").hidden = false;
+          modelFolder(false);
+        }
         render();
       } catch (err) {
         refreshErrors++;
@@ -1742,6 +1759,34 @@
       $("report").hidden = true;
       document.querySelectorAll(".feedback").forEach((el) => el.remove());
     }
+    function showStorage(model) {
+      const gb = (n) =>
+        (n / 1e9).toLocaleString("ru-RU", { maximumFractionDigits: 2 }) + " ГБ";
+      $("modelPath").textContent = model.folder;
+      $("modelBytes").textContent =
+        (model.free === null
+          ? "Диск недоступен"
+          : "Свободно " + gb(model.free)) +
+        (model.remaining
+          ? " · Осталось скачать " + gb(model.remaining)
+          : " · Все файлы на месте");
+    }
+    async function modelFolder(choose) {
+      const button = $("pickModel");
+      button.disabled = true;
+      try {
+        const m = await api(
+          "/desktop-model",
+          choose ? { choose: true } : undefined,
+        );
+        if (m.error) return alert(m.error);
+        showStorage(m);
+      } catch {
+        toast("Не удалось проверить папку Qwen.");
+      } finally {
+        button.disabled = false;
+      }
+    }
     async function checkSteps() {
       if (loadingPages || $("pickVoice").disabled || $("pickProblem").disabled)
         return toast("Дождитесь распознавания фото или записи.");
@@ -1765,12 +1810,27 @@
       try {
         if (state.desktop || (await api("/state")).desktop) {
           let model = await api("/desktop-model");
+          showStorage(model);
           if (model.phase !== "ready") {
+            if (
+              model.phase !== "loading" &&
+              (model.free === null || model.free < model.remaining)
+            ) {
+              alert(
+                "В выбранной папке недостаточно места или диск недоступен. Выберите другую папку Qwen и повторите проверку.",
+              );
+              await modelFolder(true);
+              return;
+            }
             if (
               model.missing &&
               model.phase !== "loading" &&
               !confirm(
-                "Для проверки решений нужна Qwen. Скачать её с Hugging Face на этот компьютер? Потребуется до 25,4 ГБ трафика и 26 ГБ свободного места. Работы останутся на компьютере.",
+                "Скачать Qwen с Hugging Face в папку " +
+                  model.folder +
+                  "?\n" +
+                  $("modelBytes").textContent +
+                  "\nЧтобы сменить папку, нажмите «Отмена», затем «Выбрать папку». Работы останутся на компьютере.",
               )
             )
               return;
@@ -1779,6 +1839,7 @@
               button.textContent = model.message;
               await new Promise((resolve) => setTimeout(resolve, 1200));
               model = await api("/desktop-model");
+              showStorage(model);
             }
             if (model.phase !== "ready") return alert(model.message);
             if (requestVersion !== version) return;

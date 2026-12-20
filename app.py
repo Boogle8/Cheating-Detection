@@ -261,6 +261,8 @@ def action():
 def desktop_model():
     if not desktop:
         abort(404)
+    if request.method == "POST" and request.json.get("choose"):
+        return desktop_ai.choose()
     return desktop_ai.status(request.method == "POST")
 
 

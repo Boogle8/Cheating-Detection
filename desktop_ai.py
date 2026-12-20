@@ -9,7 +9,12 @@ import time
 from pathlib import Path
 import requests
 
-folder = Path("Models")
+config = Path(".private/qwen-folder.txt")
+folder = (
+    Path(config.read_text(encoding="utf8"))
+    if config.exists()
+    else Path("Models").resolve()
+)
 base = "https://huggingface.co/huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF/resolve/main/unsloth/"
 files = [
     (
@@ -38,7 +43,68 @@ server = None
 
 
 def size(path):
-    return path.stat().st_size if path.exists() else 0
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def storage():
+    remaining = 0
+    for name, length, _ in files:
+        dest = folder / name
+        if size(dest) != length:
+            part = size(dest.with_suffix(".part"))
+            remaining += length - (part if part <= length else 0)
+    parent = folder
+    while not parent.exists() and parent != parent.parent:
+        parent = parent.parent
+    try:
+        free = shutil.disk_usage(parent).free
+    except OSError:
+        free = None
+    return dict(folder=str(folder), remaining=remaining, free=free)
+
+
+def choose():
+    global folder
+    if state["phase"] in ("loading", "ready"):
+        return dict(
+            error="Для смены папки завершите работу приложения и откройте его заново."
+        )
+    try:
+        raw = subprocess.check_output(
+            [str(Path("VizuClass.exe").resolve()), "--folder"],
+            encoding="utf8",
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        if not raw:
+            return storage()
+        target = Path(raw)
+        if not target.is_absolute() or target.drive.startswith("\\"):
+            return dict(error="Выберите папку на локальном диске.")
+        if (
+            target.name.lower() != "vizuclass-models"
+            and not any((target / name).exists() for name, _, _ in files)
+            and target != Path("Models").resolve()
+        ):
+            target = target / "VizuClass-Models"
+        with lock:
+            if state["phase"] in ("loading", "ready"):
+                return dict(error="Qwen уже запускается. Смена папки отменена.")
+            target.mkdir(parents=True, exist_ok=True)
+            import tempfile
+
+            with tempfile.TemporaryFile(dir=target):
+                pass
+            temp = config.with_suffix(".tmp")
+            temp.write_text(str(target), encoding="utf8")
+            temp.replace(config)
+            folder = target
+            update("idle", "")
+            return storage()
+    except (OSError, subprocess.SubprocessError):
+        return dict(error="Не удалось выбрать папку. Проверьте доступ для записи.")
 
 
 def update(phase, message):
@@ -60,10 +126,11 @@ def fetch():
         if offset > length:
             part.unlink()
             offset = 0
-        if shutil.disk_usage(folder).free < total - done - offset + 500_000_000:
+        space = storage()
+        if space["free"] is None or space["free"] < space["remaining"]:
             update(
                 "error",
-                "Недостаточно места на диске. Освободите место для Qwen и повторите проверку.",
+                f"На диске {folder.drive} доступно {(space['free'] or 0) / 1e9:.2f} ГБ. Нужно ещё {space['remaining'] / 1e9:.2f} ГБ. Выберите другую папку Qwen.",
             )
             return False
         if offset < length:
@@ -107,10 +174,14 @@ def start():
     try:
         if not fetch():
             return
-    except (OSError, ValueError, requests.RequestException):
+    except (OSError, ValueError, requests.RequestException) as exc:
         update(
             "error",
-            "Загрузка Qwen прервалась. Проверьте интернет и повторите проверку для продолжения.",
+            "Нет места в выбранной папке. Выберите другой диск."
+            if getattr(exc, "errno", None) == 28
+            else "Не удаётся записать файлы. Выберите другую папку Qwen."
+            if isinstance(exc, PermissionError)
+            else "Загрузка Qwen прервалась. Проверьте интернет и повторите проверку для продолжения.",
         )
         return
     update("loading", "Запуск Qwen с поддержкой фотографий…")
@@ -183,5 +254,7 @@ def status(begin=False):
             update("loading", "Подготовка Qwen…")
             threading.Thread(target=start, daemon=True).start()
         return dict(
-            **state, missing=any(size(folder / name) != n for name, n, _ in files)
+            **state,
+            **storage(),
+            missing=any(size(folder / name) != n for name, n, _ in files),
         )

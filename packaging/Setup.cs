@@ -15,10 +15,41 @@ class Setup : Form {
         test=args.Length==1 && args[0]=="--test";
         path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),test?"Вижу класс Тест "+Guid.NewGuid().ToString("N").Substring(0,6):"VizuClass");
         Text="Вижу класс"; Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        ClientSize=new Size(462,156); Font=new Font("Segoe UI",10);
-        StartPosition=FormStartPosition.CenterScreen; FormBorderStyle=FormBorderStyle.FixedDialog; ControlBox=false;
+        ClientSize=new Size(462,220); Font=new Font("Segoe UI",10);
+        StartPosition=FormStartPosition.CenterScreen; FormBorderStyle=FormBorderStyle.FixedDialog; MaximizeBox=false;
         Controls.AddRange(new Control[]{title,bar,details});
-        Shown+=async delegate {
+        var targetBox=new TextBox {Left=24, Top=62,Width=307,ReadOnly=true};
+        var choose=new Button { Left=336, Top=58,Width=103, Height=34,Text="Изменить" };
+        var install=new Button { Left=24,Top=161,Width=414,Height=40,Text="Установить",BackColor=Color.Teal,ForeColor=Color.White,FlatStyle=FlatStyle.Flat };
+        bar.Visible=false;
+        Controls.AddRange(new Control[]{targetBox,choose,install});
+        Action refresh=delegate{
+            targetBox.Text=path;
+            install.Enabled=false;
+            try{
+                var drive=new DriveInfo(Path.GetPathRoot(path));
+                long free=drive.AvailableFreeSpace;
+                details.Text=String.Format("На диске {0} свободно {1:F1} ГБ. Нужно 1,6 ГБ.\nПапку для Qwen можно выбрать отдельно.",drive.Name,free/1e9);
+                install.Enabled=free>=1600000000L && drive.DriveType!=DriveType.Network;
+                if(path.Length>110){details.Text="Выберите более короткий путь к папке.";install.Enabled=false;}
+            }catch{details.Text="Выберите папку на локальном диске.";}
+        };
+        choose.Click+=delegate{
+            using(var f=new FolderBrowserDialog()){
+                f.Description="Где создать папку VizuClass? Выберите диск или папку.";
+                f.SelectedPath=Path.GetDirectoryName(path);
+                if(f.ShowDialog(this)!=DialogResult.OK)return;
+                path=String.Equals(Path.GetFileName(f.SelectedPath),"VizuClass",StringComparison.OrdinalIgnoreCase)?f.SelectedPath:Path.Combine(f.SelectedPath,"VizuClass");
+                refresh();
+            }
+        };
+        refresh();
+        Shown+=delegate{if(test)install.PerformClick();};
+        install.Click+=async delegate {
+            ControlBox=false;
+            choose.Visible=targetBox.Visible=install.Visible=false;
+            bar.Visible=true;
+            details.Text="Подготовка файлов…";
             try{
                 await Task.Run((Action)Extract);
                 if(!test){

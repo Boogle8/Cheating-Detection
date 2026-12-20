@@ -21,7 +21,12 @@ if "base" in sys.argv:
                 write(z, p, p.relative_to(root))
 else:
     target = Path("dist/VizuClass-Setup.exe")
-    shutil.copyfile(base, target)
+    with zipfile.ZipFile(base) as archive:
+        offset = min(f.header_offset for f in archive.infolist())
+    with base.open("rb") as old, target.open("wb") as new:
+        new.write(Path(".private/Setup.exe").read_bytes())
+        old.seek(offset)
+        shutil.copyfileobj(old, new, 1024 * 1024)
     with zipfile.ZipFile(target, "a") as z:
         for name in "app.py desktop_ai.py vision.py head_motion.py solutions.py speech.py ocr.ps1 index.html manifest.webmanifest sw.js 180.png 192.png 512.png".split():
             write(z, name, name)

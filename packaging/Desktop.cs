@@ -56,6 +56,17 @@ class Desktop: Form {
         };
     }
     [STAThread] static void Main(string[] args){
+        if(args.Length==1 && args[0]=="--folder"){
+            Application.EnableVisualStyles();
+            using(var f=new FolderBrowserDialog()){
+                f.Description="Выберите диск или папку для Qwen. Будет создана подпапка VizuClass-Models. Для готовой модели можно выбрать папку с mmproj-BF16.gguf.";
+                if(f.ShowDialog()==DialogResult.OK){
+                    byte[] data=System.Text.Encoding.UTF8.GetBytes(f.SelectedPath);
+                    Console.OpenStandardOutput().Write(data,0,data.Length);
+                }
+            }
+            return;
+        }
         bool first;
         using(var mutex=new Mutex(true,@"Local\VizuClassDesktop",out first)){
             if(!first){Process.Start(url);return;}
