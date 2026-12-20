@@ -605,8 +605,7 @@
     </nav>
     <div class="row">
       <button id="sound" onclick="toggleSound()">Звук выкл.</button
-      ><button class="admin" onclick="phone()">Телефон</button
-      ><button onclick="installSite()" id="install">На экран «Домой»</button>
+      ><button onclick="installSite()" id="install">Установить на ПК</button>
     </div>
   </header>
   <main>
@@ -732,6 +731,7 @@
                 onchange="problemPhotos(this)"
               />
             </div>
+            <div id="taskPages" class="row"></div>
             <div role="status" id="photoHint" class="sub">
               Можно выбрать несколько фото или ввести текст вручную.
             </div>
@@ -770,8 +770,8 @@
             </label>
             <small
               >Qwen4-35B-A3B · локально на компьютере. Каждая работа — решение
-              одного задания. Сверьте распознанный текст перед запуском. Модель
-              может ошибаться.</small
+              одного задания. Qwen изучит фотографии, формулы и чертежи. До 5
+              фото условия и 5 страниц на работу. Модель может ошибаться.</small
             >
           </div>
           <label id="shortKey" hidden
@@ -798,8 +798,8 @@
             </button>
           </div>
           <small id="hint"
-            >Проверьте распознанный текст вручную. Windows OCR рассчитан на
-            печатный текст. Данные вкладки исчезнут после перезагрузки.</small
+            >Каждое выбранное фото создаёт отдельную работу. Для продолжения
+            используйте «Добавить страницу».</small
           >
           <div id="report" hidden></div>
           <div id="works" class="stack"></div>
@@ -967,20 +967,8 @@
         return;
       }
       dialog(
-        "На экран «Домой»",
-        `<p><b>iPhone</b><br>В Safari откройте «Поделиться» и выберите «На экран Домой».</p>
-    <p><b>Android</b><br>В меню Chrome выберите «Добавить на главный экран». Если доступен только ярлык, выберите его.</p>
-    <small>Откройте сайт на телефоне через QR-код на компьютере. Для повторного входа используйте код из раздела «Телефон». Сервер должен работать. В локальной сети без HTTPS отдельное окно может быть недоступно.</small>`,
-      );
-    }
-    function phone() {
-      dialog(
-        "Уведомления на телефоне",
-        state.lan
-          ? "<p>Отсканируйте код в той же доверенной сети Wi-Fi. На телефоне нажмите «На экран Домой». Оставьте страницу открытой и включите звук. Код даёт доступ к видео до перезапуска.</p><h2>Код входа · " +
-              state.pin +
-              '</h2><img style="max-width:275px;margin:auto" src="/qr" alt="QR-код">'
-          : "<p>Для доступа с телефона остановите сервер и запустите «Телефон.cmd» на компьютере. Затем откройте это окно для получения QR-кода.</p><small>Только для доверенной сети. Передача по HTTP. Уведомления работают при открытой странице.</small>",
+        "Установить на ПК",
+        "Откройте меню браузера и выберите установку приложения. Для работы запустите Start.cmd на этом ПК.",
       );
     }
     function connect() {
@@ -1176,14 +1164,14 @@
       act("demo");
     }
     function card(e) {
-      return `<button class="event" onclick="openEvent('${e.id}')"><div class="row"><strong>${e.seat}</strong> · ${clock(e.time)} <span class="pill ${e.review ? "live" : "hot"}">${e.review || "Проверить"}</span></div><small>${e.demo ? "ДЕМО · " : ""}${e.kind} · ${e.score}%</small></button>`;
+      return `<button class="event" onclick="openEvent('${e.id}')"><div class="row"><strong>${e.seat}</strong> · ${clock(e.time)} <span class="pill ${e.review ? "live" : "hot"}">${e.review || "Проверить"}</span></div><small>${e.demo ? "ДЕМО · " : ""}${e.kind}${e.score == null ? "" : " · " + e.score + "%"}</small></button>`;
     }
     function openEvent(id) {
       let e = state.events.find((a) => a.id === id);
       if (!e) return;
       dialog(
         e.seat + " · " + clock(e.time),
-        `<h3>${e.demo ? "Демонстрация · " : ""}${e.kind}</h3><p>Уверенность модели в распознавании — ${e.score}%. Событие требует проверки учителем.</p>${e.length ? '<img id="play" alt="Повтор">' : ""}<small>${e.demo ? "Тестовый сигнал без видеозаписи" : "Камер: " + e.sources.length + " · обработка до сигнала " + e.delay + " мс"}</small><div class="row"><button class="primary" onclick="review('${id}','Проверено')">Проверено</button><button onclick="review('${id}','Ложное')">Ложное срабатывание</button></div>`,
+        `<h3>${e.demo ? "Демонстрация · " : ""}${e.kind}</h3><p>${e.score == null ? "Камера заметила повторяющиеся движения головы. По ним нельзя определить, куда смотрел ученик." : "Уверенность модели в распознавании — " + e.score + "%."} Событие требует проверки учителем.</p>${e.length ? '<img id="play" alt="Повтор">' : ""}<small>${e.demo ? "Тестовый сигнал без видеозаписи" : "Камер: " + e.sources.length + " · обработка до сигнала " + e.delay + " мс"}</small><div class="row"><button class="primary" onclick="review('${id}','Проверено')">Проверено</button><button onclick="review('${id}','Ложное')">Ложное срабатывание</button></div>`,
       );
       let n = 0,
         img = $("play");
@@ -1254,7 +1242,11 @@
           ? "Демонстрация. Нажмите «Демо», чтобы увидеть уведомление."
           : "Камеры не подключены";
       $("model").textContent = state.model
-        ? "YOLO11n-seg · CPU"
+        ? (state.phone_detector ? "YOLO11n-seg + YOLO11s" : "YOLO11n-seg") +
+          (state.head_detector
+            ? " · Отслеживание поворотов и наклонов головы включено"
+            : " · Отслеживание головы выключено") +
+          (state.behavior_detector ? " · Классификатор действий включён" : "")
         : publicDemo
           ? "Камеры и ИИ доступны в локальной версии"
           : "Загрузка YOLO…";
@@ -1586,7 +1578,7 @@
       selected = c.id;
       let live = c.state === "В эфире" && !c.stale;
       $("details").innerHTML =
-        `<div class="row sep"><span class="pill ${live ? "live" : ""}">${c.state === "В эфире" && c.stale ? "Ожидание кадра" : c.state}</span><small>Кадр ${c.frame} · людей ${c.people} · анализ ${c.ms} мс</small></div>`;
+        `<div class="row sep"><span class="pill ${live ? "live" : ""}">${c.state === "В эфире" && c.stale ? "Ожидание кадра" : c.state}</span><small>Кадр ${c.frame} · людей ${c.people} · положение головы определено у ${c.poses ?? 0} · телефонов ${c.phones ?? 0} · анализ ${c.ms} мс</small></div>`;
       if (!c.ready && !c.count) img.hidden = true;
       if (
         c.device &&
@@ -1714,6 +1706,19 @@
     function workMode(long) {
       if (!long && recorder?.state === "recording") recorder.stop();
       detailed = long;
+      if (long)
+        for (const el of document.querySelectorAll(".paper")) {
+          if (el.shortPhoto) {
+            showPage(el.querySelector(".pages"), el.shortPhoto);
+            delete el.shortPhoto;
+          }
+        }
+      $("hint").textContent = long
+        ? "Каждое фото создаёт отдельную работу. Для продолжения нажмите «Добавить страницу»."
+        : "Короткие ответы сравниваются по тексту. Для анализа фото выберите проверку решений.";
+      document
+        .querySelectorAll(".pageTools")
+        .forEach((el) => (el.hidden = !long));
       for (let id of ["longInfo", "reviewSteps"]) $(id).hidden = !long;
       for (let id of ["shortInfo", "shortKey", "quickGrade"])
         $(id).hidden = long;
@@ -1738,15 +1743,19 @@
       document.querySelectorAll(".feedback").forEach((el) => el.remove());
     }
     async function checkSteps() {
-      if ($("pickVoice").disabled || $("pickProblem").disabled)
+      if (loadingPages || $("pickVoice").disabled || $("pickProblem").disabled)
         return toast("Дождитесь распознавания фото или записи.");
       let works = [...document.querySelectorAll(".paper")],
         task = $("problem").value.trim(),
         reference = $("reference").value.trim();
       if (
-        !task ||
+        (!task && !$("taskPages").children.length) ||
         !works.length ||
-        works.some((w) => !w.querySelector("textarea").value.trim())
+        works.some(
+          (w) =>
+            !w.querySelector("textarea").value.trim() &&
+            !w.querySelector(".pages").children.length,
+        )
       )
         return toast("Введите условие и добавьте решения");
       clearResults();
@@ -1754,6 +1763,27 @@
         button = $("reviewSteps");
       button.disabled = true;
       try {
+        if (state.desktop || (await api("/state")).desktop) {
+          let model = await api("/desktop-model");
+          if (model.phase !== "ready") {
+            if (
+              model.missing &&
+              model.phase !== "loading" &&
+              !confirm(
+                "Для проверки решений нужна Qwen. Скачать её с Hugging Face на этот компьютер? Потребуется до 25,4 ГБ трафика и 26 ГБ свободного места. Работы останутся на компьютере.",
+              )
+            )
+              return;
+            model = await api("/desktop-model", {});
+            while (model.phase === "loading") {
+              button.textContent = model.message;
+              await new Promise((resolve) => setTimeout(resolve, 1200));
+              model = await api("/desktop-model");
+            }
+            if (model.phase !== "ready") return alert(model.message);
+            if (requestVersion !== version) return;
+          }
+        }
         for (const [i, el] of works.entries()) {
           button.textContent =
             "Проверяю " + (i + 1) + " из " + works.length + "…";
@@ -1768,7 +1798,31 @@
             continue;
           }
           try {
-            const result = await api("/solution", { task, reference, work });
+            const data = new FormData();
+            for (const [key, value] of Object.entries({
+              task,
+              reference,
+              work,
+            }))
+              data.append(key, value);
+            let bytes = 0;
+            for (const [key, box] of [
+              ["taskPhoto", $("taskPages")],
+              ["workPhoto", el.querySelector(".pages")],
+            ]) {
+              for (const card of box.children) {
+                data.append(key, card.photo, "page.jpg");
+                bytes += card.photo.size;
+              }
+            }
+            if (bytes > 23 * 1024 * 1024) {
+              out.textContent =
+                "Фото занимают больше 23 МБ. Уменьшите число страниц.";
+              continue;
+            }
+            if (bytes)
+              out.textContent = "Qwen изучает фотографии и проверяет решение…";
+            const result = await api("/solution", data);
             if (requestVersion !== version) break;
             out.innerHTML =
               (result.checks.length
@@ -1784,6 +1838,8 @@
               "Не удалось проверить решение. Проверьте соединение.";
           }
         }
+      } catch {
+        toast("Не удалось запустить проверку. Повторите попытку.");
       } finally {
         button.disabled = false;
         button.textContent = "Проверить решения";
@@ -1800,25 +1856,67 @@
       if (detailed)
         el.querySelector("textarea").placeholder =
           "Ход решения по шагам и ответ";
+      const tools = document.createElement("div");
+      tools.className = "pageTools";
+      tools.hidden = !detailed;
+      tools.innerHTML =
+        '<div class="pages row"></div><button type="button">＋ Добавить страницу</button><input hidden type="file" multiple accept="image/*">';
+      const picker = tools.querySelector("input");
+      tools.querySelector("button").onclick = () => picker.click();
+      picker.onchange = () => attach(picker, tools.querySelector(".pages"));
+      el.append(tools);
       $("works").append(el);
-      $("report").hidden = true;
+      clearResults();
+      return el;
     }
     $("papers").oninput = clearResults;
-    async function extractPhoto(f) {
+    async function photoBlob(f) {
       const pic = await createImageBitmap(f),
         canvas = document.createElement("canvas"),
-        scale = Math.min(1, 2400 / Math.max(pic.width, pic.height));
+        scale = Math.min(1, 1800 / Math.max(pic.width, pic.height));
       canvas.width = pic.width * scale;
       canvas.height = pic.height * scale;
       canvas.getContext("2d").drawImage(pic, 0, 0, canvas.width, canvas.height);
       pic.close();
-      const data = new FormData();
-      data.append(
-        "file",
-        await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.94)),
-        "page.jpg",
+      const blob = await new Promise((r) =>
+        canvas.toBlob(r, "image/jpeg", 0.93),
       );
-      return (await api("/ocr", data)).text;
+      if (!blob) throw Error();
+      return blob;
+    }
+    function showPage(box, blob) {
+      if (box.children.length >= 5)
+        return toast("Можно приложить до 5 страниц.");
+      const card = document.createElement("div");
+      card.photo = blob;
+      card.innerHTML =
+        '<img alt="Фото страницы" style="display:block;width:108px;height:134px;object-fit:contain"><button type="button">Убрать фото</button>';
+      const img = card.querySelector("img");
+      img.onload = img.onerror = () => URL.revokeObjectURL(img.src);
+      img.src = URL.createObjectURL(blob);
+      card.querySelector("button").onclick = () => {
+        card.remove();
+        clearResults();
+      };
+      box.append(card);
+      clearResults();
+    }
+    let loadingPages = 0;
+    async function attach(input, box) {
+      loadingPages++;
+      const files = [...input.files];
+      input.value = "";
+      try {
+        for (const file of files) {
+          try {
+            showPage(box, await photoBlob(file));
+          } catch {
+            toast("Не удалось открыть " + file.name);
+          }
+        }
+      } finally {
+        loadingPages--;
+      }
     }
     function appendField(id, text) {
       const field = $(id);
@@ -1826,28 +1924,8 @@
       field.dispatchEvent(new Event("input", { bubbles: true }));
       field.scrollTop = field.scrollHeight;
     }
-    async function problemPhotos(input) {
-      const files = [...input.files];
-      input.value = "";
-      let failures = 0;
-      $("pickProblem").disabled = true;
-      for (const [i, f] of files.entries()) {
-        $("photoHint").textContent =
-          "Читаю фото " + (i + 1) + " из " + files.length + "…";
-        try {
-          const text = await extractPhoto(f);
-          if (!text) throw Error();
-          appendField("problem", text);
-        } catch {
-          failures++;
-        }
-      }
-      $("pickProblem").disabled = false;
-      $("photoHint").textContent = failures
-        ? "Не удалось прочитать фото: " +
-          failures +
-          ". Проверьте резкость и освещение."
-        : "Сверьте текст с фото, особенно числа и формулы.";
+    function problemPhotos(input) {
+      return attach(input, $("taskPages"));
     }
     let recorder, stopTimer;
     async function recognizeVoice(blob) {
@@ -1918,22 +1996,42 @@
       }
     }
     async function readFiles(input) {
-      for (let f of input.files) {
-        $("hint").textContent = "Читаю " + f.name;
-        try {
-          let text;
-          if (f.name.toLowerCase().endsWith(".txt")) text = await f.text();
-          else text = await extractPhoto(f);
-          addPaper(text, f.name);
-        } catch {
-          toast("Не удалось прочитать " + f.name);
+      const long = detailed;
+      loadingPages++;
+      try {
+        for (const f of [...input.files]) {
+          try {
+            if (f.name.toLowerCase().endsWith(".txt"))
+              addPaper(await f.text(), f.name);
+            else {
+              const blob = await photoBlob(f);
+              if (long)
+                showPage(addPaper("", f.name).querySelector(".pages"), blob);
+              else {
+                const data = new FormData();
+                data.append("file", blob, "page.jpg");
+                const el = addPaper((await api("/ocr", data)).text, f.name);
+                el.shortPhoto = blob;
+              }
+            }
+          } catch {
+            toast("Не удалось прочитать " + f.name);
+          }
         }
+      } finally {
+        input.value = "";
+        loadingPages--;
       }
-      input.value = "";
-      $("hint").textContent =
-        "Сверьте ответы с оригиналами. OCR может ошибаться, особенно на рукописных работах.";
     }
     function grade() {
+      if (
+        [...document.querySelectorAll(".paper")].some(
+          (el) =>
+            el.querySelector(".pages img") &&
+            !el.querySelector("textarea").value.trim(),
+        )
+      )
+        return toast("Для работ с фото выберите проверку решений.");
       const lines = (s) =>
         s
           .trim()

@@ -1,4 +1,5 @@
 import hashlib
+import subprocess
 import sys
 import urllib.request
 import webbrowser
@@ -26,22 +27,45 @@ if "--stop" in sys.argv:
         running.wait(timeout=10)
     sys.exit()
 if running:
-    if ("--lan" in sys.argv) != ("--lan" in running.cmdline()):
-        print("Stop the previous session with Stop.cmd before switching modes.")
-        sys.exit(1)
     webbrowser.open("http://127.0.0.1:8716")
     sys.exit()
-model = root / "yolo11n-seg.pt"
-if not model.exists():
-    urllib.request.urlretrieve(
-        "https://github.com/ultralytics/assets/releases/download/v8.3.0/" + model.name,
-        model,
-    )
-if (
-    hashlib.sha256(model.read_bytes()).hexdigest()
-    != "55ed65c56c91713d23e8402371c6c49a6fd84f257f7dce452e8d70e41dcbe152"
-):
-    sys.exit("Check YOLO weights. SHA256 mismatch.")
-import subprocess
 
-sys.exit(subprocess.call([sys.executable, "app.py", "--open", *sys.argv[1:]]))
+
+def check_weights(model, expected, url=None):
+    model.parent.mkdir(exist_ok=True)
+    candidate = model if model.exists() else model.with_suffix(".part")
+    if candidate != model:
+        urllib.request.urlretrieve(
+            url
+            or "https://github.com/ultralytics/assets/releases/download/v8.3.0/"
+            + model.name,
+            candidate,
+        )
+    if hashlib.sha256(candidate.read_bytes()).hexdigest() != expected:
+        sys.exit(f"Check {model.name}. SHA256 mismatch.")
+    if candidate != model:
+        candidate.replace(model)
+
+
+check_weights(
+    root / "yolo11n-seg.pt",
+    "55ed65c56c91713d23e8402371c6c49a6fd84f257f7dce452e8d70e41dcbe152",
+)
+try:
+    check_weights(
+        root / ".private/yolo11s.pt",
+        "85a76fe86dd8afe384648546b56a7a78580c7cb7b404fc595f97969322d502d5",
+    )
+except OSError:
+    print("YOLO11s unavailable. Using YOLO11n-seg only.")
+
+try:
+    check_weights(
+        root / ".private/yunet.onnx",
+        "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+        "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+    )
+except OSError:
+    print("YuNet unavailable. Head movement analysis disabled.")
+
+sys.exit(subprocess.call([sys.executable, "app.py", "--open"]))

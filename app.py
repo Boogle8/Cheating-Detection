@@ -1,8 +1,6 @@
-import io
 import hashlib
 import os
 import secrets
-import socket
 import subprocess
 import sys
 import threading
@@ -10,7 +8,14 @@ import time
 import webbrowser
 from pathlib import Path
 
-import qrcode
+desktop = os.getenv("VIZU_DESKTOP") == "1"
+if desktop:
+    import desktop_ai
+
+    sys.stdout = sys.stderr = open(
+        ".private/application.log", "w", encoding="utf8", buffering=1
+    )
+
 from cv2_enumerate_cameras import enumerate_cameras
 from flask import Flask, Response, abort, redirect, request, send_file
 from waitress import serve
@@ -23,45 +28,16 @@ app.config["MAX_CONTENT_LENGTH"] = 512 * 1024**2
 private = Path(".private").resolve()
 private.mkdir(exist_ok=True)
 token = secrets.token_urlsafe(28)
-pin = f"{secrets.randbelow(100000000):08d}"
-attempts = []
-public_host = os.environ.get("VIZHU_PUBLIC_HOST", "")
-managed_tunnel = "--managed-tunnel" in sys.argv
-remote_mode = managed_tunnel or bool(public_host)
-port = 8717 if remote_mode else 8716
-lan = "--lan" in sys.argv
-local = f"127.0.0.1:{port}"
-host = local
-if lan:
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.connect(("192.0.2.1", 80))
-        host = f"{s.getsockname()[0]}:{port}"
+local = "127.0.0.1:18716" if desktop else "127.0.0.1:8716"
 
 
 def admin():
-    return (
-        not remote_mode and request.remote_addr == "127.0.0.1" and request.host == local
-    )
-
-
-def public_session():
-    if managed_tunnel:
-        try:
-            expected_host = (
-                (private / "tunnel-host.txt").read_text(encoding="ascii").strip()
-            )
-        except OSError:
-            return False
-    else:
-        expected_host = public_host
-    return bool(expected_host and request.host == expected_host)
+    return request.remote_addr == "127.0.0.1" and request.host == local
 
 
 @app.before_request
 def auth():
-    if remote_mode and not public_session():
-        abort(403)
-    if not remote_mode and request.host not in (host, local):
+    if not admin():
         abort(403)
     if request.path in (
         "/manifest.webmanifest",
@@ -76,62 +52,20 @@ def auth():
             if request.path.endswith("manifest")
             else None,
         )
-    scheme = "https" if public_session() else "http"
-    if (
-        request.method == "POST"
-        and request.headers.get("Origin") != f"{scheme}://{request.host}"
-    ):
+    if request.method == "POST" and request.headers.get("Origin") != f"http://{local}":
         abort(403)
-    if (
-        request.path == "/pair"
-        and request.method == "POST"
-        and (lan or public_session())
-    ):
-        with v.lock:
-            attempts[:] = [t for t in attempts if time.monotonic() - t < 60]
-            if len(attempts) >= 10:
-                return "Слишком много попыток. Повторите через минуту.", 429
-            attempts.append(time.monotonic())
-            if not secrets.compare_digest(
-                request.form.get("pin", "").encode(), pin.encode()
-            ):
-                return redirect("/?retry=1")
-        r = redirect("/?camera=1" if public_session() else "/", code=303)
-        r.set_cookie(
-            "session",
-            token,
-            httponly=True,
-            secure=public_session(),
-            samesite="Lax",
-            max_age=86400,
-        )
-        return r
-    if (
-        request.path == "/"
-        and (
-            admin()
-            or (
-                not remote_mode
-                and secrets.compare_digest(
-                    request.args.get("key", "").encode(), token.encode()
-                )
-            )
-        )
-        and (request.args or request.cookies.get("session") != token)
-    ):
-        r = redirect("/")
-        r.set_cookie("session", token, httponly=True, samesite="Lax", max_age=86400)
-        return r
+    if request.path == "/" and request.cookies.get("session") != token:
+        response = redirect("/")
+        response.set_cookie("session", token, httponly=True, samesite="Strict")
+        return response
     if request.cookies.get("session") != token:
-        if request.path == "/" and (lan or public_session()):
-            return send_file("pair.html")
-        if request.path == "/state":
-            abort(401)
-        abort(403)
+        abort(401)
 
 
 @app.after_request
 def protect(r):
+    if desktop:
+        r.headers["X-Vizu"] = "desktop"
     r.headers["Cache-Control"] = "no-store"
     r.headers["X-Frame-Options"] = "DENY"
     r.headers["Referrer-Policy"] = "same-origin"
@@ -143,24 +77,17 @@ def home():
     return send_file("index.html")
 
 
-@app.get("/qr")
-def qr():
-    if not admin() or not lan:
-        abort(403)
-    buf = io.BytesIO()
-    qrcode.make(f"http://{host}/?key={token}").save(buf, format="PNG")
-    return Response(buf.getvalue(), mimetype="image/png")
-
-
 @app.get("/state")
 def state():
     with v.lock:
         return dict(
             admin=admin(),
-            remote=public_session(),
-            pin=pin if admin() and lan else None,
-            lan=lan,
+            remote=False,
+            desktop=desktop,
             model=v.model is not None,
+            phone_detector=v.phone_model is not None,
+            behavior_detector=v.behavior is not None,
+            head_detector=v.head_detector is not None,
             cameras=[
                 dict(
                     **c.stats, zones=c.zones, stale=time.time() - c.stats["updated"] > 6
@@ -199,8 +126,6 @@ def list_devices():
 
 @app.post("/camera")
 def camera():
-    if not (admin() or public_session()):
-        abort(403)
     f = request.files.get("video")
     if not f and not admin():
         abort(403)
@@ -255,8 +180,6 @@ def camera():
 
 @app.post("/browser-camera")
 def browser_camera():
-    if not (admin() or public_session()):
-        abort(403)
     with v.lock:
         key = secrets.token_hex(4)
         c = v.Camera(key, None)
@@ -269,11 +192,7 @@ def browser_camera():
 
 @app.post("/browser-frame/<key>/<int:n>")
 def browser_frame(key, n):
-    if (
-        not (admin() or public_session())
-        or not request.content_length
-        or request.content_length > 3000000
-    ):
+    if not request.content_length or request.content_length > 3000000:
         abort(403)
     c = v.cameras.get(key)
     if not c or not c.stats.get("browser"):
@@ -319,10 +238,6 @@ def action():
                 if e["id"] == d["id"] and d["value"] in ["Проверено", "Ложное", ""]:
                     e["review"] = d["value"]
             return {}
-        if not admin() and not (
-            public_session() and op in ("demo", "clear", "stop", "zones")
-        ):
-            abort(403)
         if op == "demo":
             v.signal("demo", "В2", "Телефон в кадре", 92, time.time(), True)
         elif op == "clear":
@@ -342,20 +257,33 @@ def action():
     return {}
 
 
+@app.route("/desktop-model", methods=["GET", "POST"])
+def desktop_model():
+    if not desktop:
+        abort(404)
+    return desktop_ai.status(request.method == "POST")
+
+
 @app.post("/solution")
 def solution():
-    if not request.content_length or request.content_length > 40000:
+    if not request.content_length or request.content_length > 24 * 1024**2:
         abort(413)
-    d = request.json
+    d = request.json if request.is_json else request.form
+    if not hasattr(d, "get"):
+        abort(400)
+    tasks = request.files.getlist("taskPhoto")
+    works = request.files.getlist("workPhoto")
+    if len(tasks) > 5 or len(works) > 5:
+        abort(413)
     fields = [d.get(k, "") for k in ("task", "reference", "work")]
     if (
         not all(isinstance(s, str) for s in fields)
         or sum(map(len, fields)) > 5000
-        or not fields[0].strip()
-        or not fields[2].strip()
+        or not (fields[0].strip() or tasks)
+        or not (fields[2].strip() or works)
     ):
         abort(400)
-    return review(*fields)
+    return review(*fields, tasks, works)
 
 
 voice_slot = threading.Lock()
@@ -368,7 +296,12 @@ def voice():
     with voice_slot:
         try:
             result = subprocess.run(
-                ["D:/AI/VoxCPM/.venv/Scripts/python.exe", "speech.py"],
+                [
+                    sys.executable
+                    if desktop
+                    else "D:/AI/VoxCPM/.venv/Scripts/python.exe",
+                    "speech.py",
+                ],
                 input=request.files["file"].read(),
                 capture_output=True,
                 timeout=120,
@@ -410,16 +343,9 @@ def ocr():
 
 
 if __name__ == "__main__":
-    if managed_tunnel:
-        (private / "remote-code.txt").write_text(pin + "\n", encoding="ascii")
-    elif public_host:
-        (private / "remote-session.txt").write_text(
-            f"https://{public_host}\n{pin}\n", encoding="utf-8"
-        )
-    else:
-        (private / "server.pid").write_text(str(os.getpid()))
+    (private / "server.pid").write_text(str(os.getpid()))
     threading.Thread(target=v.load, daemon=True).start()
     if "--open" in sys.argv:
         threading.Timer(1, lambda: webbrowser.open("http://" + local)).start()
     print("http://" + local, flush=True)
-    serve(app, listen=" ".join(set([host, local])), threads=10, url_scheme="http")
+    serve(app, listen=local, threads=10, url_scheme="http")

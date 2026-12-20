@@ -1,6 +1,7 @@
 """Run with the existing offline faster-whisper environment."""
 
 import io
+import os
 import sys
 import av
 import numpy as np
@@ -24,7 +25,7 @@ def decode(data):
 if __name__ == "__main__":
     audio = decode(sys.stdin.buffer.read())
     model = WhisperModel(
-        "D:/AI/models/faster-whisper-small",
+        "whisper" if os.getenv("VIZU_DESKTOP") else "D:/AI/models/faster-whisper-small",
         local_files_only=True,
         device="cpu",
         compute_type="int8",
