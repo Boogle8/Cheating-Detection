@@ -85,6 +85,7 @@ def state():
             remote=False,
             desktop=desktop,
             linux=desktop and os.name == "posix",
+            stride=v.stride,
             model=v.model is not None,
             phone_detector=v.phone_model is not None,
             behavior_detector=v.behavior is not None,
@@ -208,9 +209,11 @@ def browser_frame(key, n):
     c.remember(v.jpeg(frame), stamp)
     c.stats.update(state="В эфире", updated=stamp)
     if n % v.stride == 0:
-        v.load()
-        c.stats.update(frame=n)
-        c.analyze(frame, stamp)
+        with c.analysis_lock:
+            if not c.stop.is_set() and n > c.stats["frame"]:
+                v.load()
+                c.stats.update(frame=n)
+                c.analyze(frame, stamp)
     return {}
 
 

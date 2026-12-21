@@ -1,6 +1,7 @@
 """Shared CPU model, per-camera tracker and short volatile replay buffers."""
 
 import os
+import sys
 import threading
 import time
 from collections import deque
@@ -15,7 +16,7 @@ os.environ["YOLO_AUTOINSTALL"] = "false"
 from ultralytics import YOLO
 import head_motion
 
-stride = 30
+stride = 5 if sys.platform.startswith("linux") else 30
 lock = threading.RLock()
 inference = threading.Lock()
 model = None
@@ -116,6 +117,7 @@ class Camera:
     def __init__(self, key, source, upload=None):
         self.key, self.source, self.upload = key, source, upload
         self.stop = threading.Event()
+        self.analysis_lock = threading.Lock()
         self.buffer = deque(maxlen=26)
         self.preview = None
         self.zones = {}
