@@ -92,7 +92,10 @@ def state():
             head_detector=v.head_detector is not None,
             cameras=[
                 dict(
-                    **c.stats, zones=c.zones, stale=time.time() - c.stats["updated"] > 6
+                    **c.stats,
+                    analysis_fps=sum(time.monotonic() - t < 1 for t in c.times.copy()),
+                    zones=c.zones,
+                    stale=time.time() - c.stats["updated"] > 6,
                 )
                 for c in v.cameras.values()
             ],
@@ -206,7 +209,9 @@ def browser_frame(key, n):
     frame = v.cv2.imdecode(v.np.frombuffer(data, v.np.uint8), v.cv2.IMREAD_COLOR)
     if frame is None:
         abort(400)
-    c.remember(v.jpeg(frame), stamp)
+    if not v.linux or stamp - c.last_replay >= 0.19:
+        c.last_replay = stamp
+        c.remember(v.jpeg(frame), stamp)
     c.stats.update(state="В эфире", updated=stamp)
     if n % v.stride == 0:
         with c.analysis_lock:

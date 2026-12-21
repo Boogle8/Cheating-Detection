@@ -5,9 +5,13 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from statistics import median
 
+if sys.platform.startswith("linux"):
+    os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+    os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 import cv2
 import numpy as np
 
@@ -16,7 +20,12 @@ os.environ["YOLO_AUTOINSTALL"] = "false"
 from ultralytics import YOLO
 import head_motion
 
-stride = 5 if sys.platform.startswith("linux") else 30
+linux = sys.platform.startswith("linux")
+stride = 1 if linux else 30
+fast = None
+detail_lock = threading.Lock()
+face_lock = threading.Lock()
+workers = ThreadPoolExecutor(max_workers=2)
 lock = threading.RLock()
 inference = threading.Lock()
 model = None
@@ -30,10 +39,17 @@ names = [f"{letter}{n}" for n in range(1, 5) for letter in seats]
 
 
 def load():
-    global model, behavior, phone_model, head_detector
+    global model, behavior, phone_model, head_detector, fast
     with inference:
         if model is None:
-            model = YOLO("yolo11n-seg.pt")
+            if linux and Path(".private/fast.onnx").is_file():
+                import torch
+                from realtime import Detector
+
+                torch.set_num_threads(1)
+                cv2.setNumThreads(1)
+                fast = Detector()
+            model = YOLO("yolo11n-seg.pt") if fast is None else fast
             phone_weights = Path(".private/yolo11s.pt")
             if phone_weights.is_file():
                 phone_model = YOLO(phone_weights)
@@ -43,9 +59,10 @@ def load():
                 )
             if Path("behavior.pt").exists():
                 behavior = YOLO("behavior.pt")
-            model.predict(
-                np.zeros((384, 640, 3), np.uint8), verbose=False, device="cpu"
-            )
+            if fast is None:
+                model.predict(
+                    np.zeros((384, 640, 3), np.uint8), verbose=False, device="cpu"
+                )
 
 
 def jpeg(frame):
@@ -127,6 +144,11 @@ class Camera:
         self.stats = dict(
             id=key, state="Подключение", count=0, ms=0, people=0, frame=0, updated=0
         )
+        self.times = deque(maxlen=31)
+        self.last_detail = self.last_head = self.last_preview = self.last_replay = 0
+        self.extra = (0, [])
+        self.face_task = None
+        self.poses = {}
         self.history = deque(maxlen=30)
 
     def locate(self, x, y):
@@ -137,23 +159,59 @@ class Camera:
         a, b = zones[seat]
         return seat if (a - x) ** 2 + (b - y) ** 2 < 0.15**2 else "Без места"
 
-    def analyze(self, frame, stamp):
-        with inference:
-            result = model.predict(
-                frame,
-                classes=[0, 67],
-                conf=0.30,
-                imgsz=640,
-                device="cpu",
-                verbose=False,
+    def face_scan(self, frame, people):
+        try:
+            return head_motion.observations(head_detector, frame, people)
+        finally:
+            face_lock.release()
+
+    def detailed_scan(self, frame, stamp):
+        try:
+            result = phone_model.predict(
+                frame, classes=[67], conf=0.40, imgsz=960, device="cpu", verbose=False
             )[0]
+            self.extra = (time.monotonic(), result.boxes.data.tolist())
+            for l, t, r, b, score, _ in self.extra[1]:
+                h, w = frame.shape[:2]
+                signal(
+                    self.key,
+                    self.locate((l + r) / (2 * w), (t + b) / (2 * h)),
+                    "Телефон в кадре",
+                    round(score * 100),
+                    stamp,
+                )
+        finally:
+            detail_lock.release()
+
+    def analyze(self, frame, stamp):
+        now = time.monotonic()
+        if linux and len(self.times) >= 30 and now - self.times[-30] < 1:
+            if self.stop.wait(1 - (now - self.times[-30])):
+                return
+        now = time.monotonic()
+        with inference:
+            if fast is not None:
+                primary = fast.detect(frame)
+            else:
+                result = model.predict(
+                    frame,
+                    classes=[0, 67],
+                    conf=0.30,
+                    imgsz=640,
+                    device="cpu",
+                    verbose=False,
+                )[0]
+                primary = result.boxes.data.tolist()
         h, w = frame.shape[:2]
         self.tracks = {i: p for i, p in self.tracks.items() if stamp - p[2] < 3.5}
         available = set(self.tracks)
         people = []
-        primary = result.boxes.data.tolist()
         secondary = []
-        if phone_model is not None:
+        if fast is not None and phone_model is not None:
+            if now - self.last_detail >= 0.8 and detail_lock.acquire(False):
+                self.last_detail = now
+                workers.submit(self.detailed_scan, frame, stamp)
+        elif phone_model is not None:
             with inference:
                 details = phone_model.predict(
                     frame,
@@ -186,9 +244,25 @@ class Camera:
             seat = self.locate((left + right) / (2 * w), (top + bottom) / (2 * h))
             signal(self.key, seat, "Телефон в кадре", round(score * 100), stamp)
         poses = {}
-        if head_detector is not None and people:
+        if fast is not None:
+            if self.face_task is not None and self.face_task.done():
+                poses = self.face_task.result()
+                self.face_task = None
+                self.poses = poses
+            if not people:
+                self.poses = {}
+            elif (
+                head_detector is not None
+                and self.face_task is None
+                and now - self.last_head >= 0.18
+                and face_lock.acquire(False)
+            ):
+                self.last_head = now
+                self.face_task = workers.submit(self.face_scan, frame, people)
+        elif head_detector is not None and people:
             with inference:
                 poses = head_motion.observations(head_detector, frame, people)
+            self.poses = poses
         self.motion = {i: m for i, m in self.motion.items() if i in self.tracks}
         for i, x, y, _ in people:
             seat = self.locate(x, y)
@@ -212,34 +286,48 @@ class Camera:
                         round(float(p.probs.top1conf) * 100),
                         stamp,
                     )
-        annotated = result[result.boxes.cls == 0].plot(labels=True)
-        for left, top, right, bottom, score, _ in phones:
-            cv2.rectangle(
-                annotated,
-                (int(left), int(top)),
-                (int(right), int(bottom)),
-                (0, 165, 255),
-                3,
+        self.times.append(time.monotonic())
+        if fast is not None and now - self.extra[0] < 0.5:
+            phones = phone_boxes(phones, self.extra[1])
+        if not linux or now - self.last_preview >= 0.12:
+            self.last_preview = now
+            annotated = (
+                frame.copy()
+                if fast is not None
+                else result[result.boxes.cls == 0].plot(labels=True)
             )
-            cv2.putText(
-                annotated,
-                f"Phone {score:.0%}",
-                (int(left), max(int(top) - 7, 20)),
-                0,
-                0.65,
-                (0, 165, 255),
-                2,
-            )
-        for i, x, y, (l, t, _, _) in people:
-            cv2.putText(annotated, f"#{i}", (l + 3, t + 26), 0, 0.7, (30, 255, 190), 2)
-        self.preview = jpeg(annotated)
+            if fast is not None:
+                for _, _, _, (l, t, r, b) in people:
+                    cv2.rectangle(annotated, (l, t), (r, b), (30, 255, 190), 2)
+            for left, top, right, bottom, score, _ in phones:
+                cv2.rectangle(
+                    annotated,
+                    (int(left), int(top)),
+                    (int(right), int(bottom)),
+                    (0, 165, 255),
+                    3,
+                )
+                cv2.putText(
+                    annotated,
+                    f"Phone {score:.0%}",
+                    (int(left), max(int(top) - 7, 20)),
+                    0,
+                    0.65,
+                    (0, 165, 255),
+                    2,
+                )
+            for i, x, y, (l, t, _, _) in people:
+                cv2.putText(
+                    annotated, f"#{i}", (l + 3, t + 26), 0, 0.7, (30, 255, 190), 2
+                )
+            self.preview = jpeg(annotated)
         self.history.append((time.time() - stamp) * 1000)
         self.stats.update(
             count=self.stats["count"] + 1,
             ms=round(median(self.history)),
             people=len(people),
             phones=len(phones),
-            poses=sum(bool(p) for p in poses.values()),
+            poses=sum(bool(p) for p in self.poses.values()),
             updated=time.time(),
         )
 
@@ -271,6 +359,8 @@ class Camera:
             if self.stop.is_set():
                 break
             cap = cv2.VideoCapture(index, backend)
+            if linux and cap.isOpened():
+                cap.set(cv2.CAP_PROP_FPS, 30)
             if cap.isOpened():
                 ok, first = cap.read()
                 if ok:
@@ -315,6 +405,13 @@ class Camera:
                 if stamp - last >= 0.19 or n == 1:
                     last = stamp
                     self.remember(jpeg(frame), stamp)
+                if (
+                    linux
+                    and fps > 30
+                    and int((n - 1) * 30 / fps) == int((n - 2) * 30 / fps)
+                    and n > 1
+                ):
+                    continue
                 if n % stride == 0:
                     self.stats.update(frame=n)
                     self.analyze(frame, stamp)
