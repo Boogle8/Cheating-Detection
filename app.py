@@ -84,6 +84,7 @@ def state():
             admin=admin(),
             remote=False,
             desktop=desktop,
+            linux=desktop and os.name == "posix",
             model=v.model is not None,
             phone_detector=v.phone_model is not None,
             behavior_detector=v.behavior is not None,
@@ -106,7 +107,9 @@ def state():
 
 def devices():
     result = []
-    for cam in enumerate_cameras(v.cv2.CAP_DSHOW):
+    for cam in enumerate_cameras(
+        v.cv2.CAP_DSHOW if os.name == "nt" else v.cv2.CAP_V4L2
+    ):
         name = cam.name or f"Камера {cam.index + 1}"
         if cam.vid is not None and cam.pid is not None:
             name += f" ({cam.vid:04x}:{cam.pid:04x})"
@@ -257,6 +260,23 @@ def action():
     return {}
 
 
+@app.post("/linux-exit")
+def linux_exit():
+    if not desktop or os.name != "posix":
+        abort(404)
+
+    def stop():
+        with v.lock:
+            for camera in v.cameras.values():
+                camera.stop.set()
+        if desktop_ai.server and desktop_ai.server.poll() is None:
+            desktop_ai.server.terminate()
+        os._exit(0)
+
+    threading.Timer(0.35, stop).start()
+    return {}
+
+
 @app.route("/desktop-model", methods=["GET", "POST"])
 def desktop_model():
     if not desktop:
@@ -308,7 +328,7 @@ def voice():
                 capture_output=True,
                 timeout=120,
                 env=dict(os.environ, HF_HUB_OFFLINE="1"),
-                creationflags=subprocess.CREATE_NO_WINDOW,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except (OSError, subprocess.TimeoutExpired):
             abort(503)
@@ -325,7 +345,9 @@ def ocr():
     try:
         request.files["file"].save(path)
         p = subprocess.run(
-            [
+            ["tesseract", str(path), "stdout", "-l", "rus+eng"]
+            if os.name == "posix"
+            else [
                 "powershell.exe",
                 "-NoProfile",
                 "-NonInteractive",
@@ -335,7 +357,7 @@ def ocr():
             env=dict(os.environ, OCR_FILE=str(path)),
             capture_output=True,
             timeout=35,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if p.returncode:
             abort(422)

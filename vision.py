@@ -258,9 +258,9 @@ class Camera:
     def open_device(self):
         from cv2_enumerate_cameras import enumerate_cameras
 
-        options = [(self.source, cv2.CAP_DSHOW)]
+        options = [(self.source, cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_V4L2)]
         device_path = getattr(self, "path", "")
-        if device_path:
+        if device_path and os.name == "nt":
             prefix = device_path.lower().split("#{")[0]
             for cam in enumerate_cameras(cv2.CAP_MSMF):
                 if cam.path and cam.path.lower().split("#{")[0] == prefix:

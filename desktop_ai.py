@@ -1,6 +1,7 @@
 """Local desktop model manager."""
 
 import hashlib
+import os
 import secrets
 import shutil
 import subprocess
@@ -11,7 +12,7 @@ import requests
 
 config = Path(".private/qwen-folder.txt")
 folder = (
-    Path(config.read_text(encoding="utf8"))
+    Path(config.read_text(encoding="utf8").strip())
     if config.exists()
     else Path("Models").resolve()
 )
@@ -73,11 +74,32 @@ def choose():
             error="Для смены папки завершите работу приложения и откройте его заново."
         )
     try:
-        raw = subprocess.check_output(
-            [str(Path("VizuClass.exe").resolve()), "--folder"],
-            encoding="utf8",
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+        if os.name == "posix":
+            if shutil.which("zenity"):
+                dialog = [
+                    "zenity",
+                    "--file-selection",
+                    "--directory",
+                    "--title=Выберите папку для Qwen",
+                ]
+            elif shutil.which("kdialog"):
+                dialog = ["kdialog", "--getexistingdirectory", str(Path.home())]
+            else:
+                return dict(
+                    error="Для выбора папки установите zenity или kdialog. Также можно задать путь в файле .private/qwen-folder.txt."
+                )
+            env = os.environ.copy()
+            for var in ["LD_LIBRARY_PATH", "PYTHONHOME", "TESSDATA_PREFIX"]:
+                env.pop(var, None)
+            raw = subprocess.run(
+                dialog, capture_output=True, encoding="utf8", env=env
+            ).stdout.rstrip("\n")
+        else:
+            raw = subprocess.check_output(
+                [str(Path("VizuClass.exe").resolve()), "--folder"],
+                encoding="utf8",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         if not raw:
             return storage()
         target = Path(raw)
@@ -130,7 +152,7 @@ def fetch():
         if space["free"] is None or space["free"] < space["remaining"]:
             update(
                 "error",
-                f"На диске {folder.drive} доступно {(space['free'] or 0) / 1e9:.2f} ГБ. Нужно ещё {space['remaining'] / 1e9:.2f} ГБ. Выберите другую папку Qwen.",
+                f"В папке {folder} доступно {(space['free'] or 0) / 1e9:.2f} ГБ. Нужно ещё {space['remaining'] / 1e9:.2f} ГБ. Выберите другую папку Qwen.",
             )
             return False
         if offset < length:
@@ -189,7 +211,9 @@ def start():
         with open(".private/qwen.log", "w") as log:
             server = subprocess.Popen(
                 [
-                    "llama/llama-server.exe",
+                    "llama/llama-server.exe"
+                    if os.name == "nt"
+                    else "llama/llama-server",
                     "--model",
                     str(folder / files[0][0]),
                     "--mmproj",
@@ -216,7 +240,7 @@ def start():
                 ],
                 stdout=log,
                 stderr=log,
-                creationflags=subprocess.CREATE_NO_WINDOW,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         with requests.Session() as s:
             s.trust_env = False

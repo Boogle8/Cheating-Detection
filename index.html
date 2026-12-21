@@ -616,7 +616,8 @@
           <p class="sub" id="status">Подключение к серверу…</p>
         </div>
         <div class="row">
-          <button onclick="demo()">▷ Демо</button
+            <button hidden id="linuxExit" onclick="exitLinux()">Завершить работу</button>
+            <button onclick="demo()">▷ Демо</button
           ><button class="primary admin" onclick="connect()">
             ＋ Подключить камеру</button
           ><button
@@ -1694,6 +1695,7 @@
           }
         }
         state = s;
+        $("linuxExit").hidden = !s.linux;
         if (s.desktop && $("modelSpace").hidden) {
           $("modelSpace").hidden = false;
           modelFolder(false);
@@ -1707,6 +1709,11 @@
         $("details").textContent = "Нет связи";
         console.error(err);
       }
+    }
+    async function exitLinux() {
+      if (!confirm("Остановить камеры и завершить работу приложения? Несохранённые данные исчезнут.")) return;
+      await api("/linux-exit", {});
+      document.body.textContent = "Работа завершена. Вкладку можно закрыть.";
     }
     async function poll() {
       await refresh();
